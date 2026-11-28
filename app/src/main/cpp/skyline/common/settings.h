@@ -89,6 +89,7 @@ namespace skyline {
 
         // Debug
         Setting<bool> validationLayer; //!< If the vulkan validation layer is enabled
+        Setting<bool> logBlockedThreads; //!< If guest threads that stay blocked for a long time should be reported in the log, with what they are waiting for
 
         Settings() = default;
 

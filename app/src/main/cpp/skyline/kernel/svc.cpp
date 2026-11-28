@@ -8,6 +8,7 @@
 #include <vfs/npdm.h>
 #include "results.h"
 #include "svc.h"
+#include "wait_tracker.h"
 
 namespace skyline::kernel::svc {
     void SetHeapSize(const DeviceState &state) {
@@ -296,6 +297,10 @@ namespace skyline::kernel::svc {
                 .tv_sec = static_cast<time_t>(in / 1000000000),
                 .tv_nsec = static_cast<long>(in % 1000000000),
             };
+
+            WaitTracker::Scope wait{state, WaitTracker::Record::Kind::Sleep, [&](auto &record) {
+                record.timeout = in;
+            }};
 
             SchedulerScopedLock schedulerLock(state);
             nanosleep(&spec, nullptr);
@@ -683,10 +688,25 @@ namespace skyline::kernel::svc {
         state.scheduler->RemoveThread();
 
         lock.unlock();
-        if (timeout > 0)
-            state.scheduler->TimedWaitSchedule(std::chrono::nanoseconds(timeout));
-        else
-            state.scheduler->WaitSchedule(false);
+        {
+            WaitTracker::Scope wait{state, WaitTracker::Record::Kind::Synchronization, [&](auto &record) {
+                record.timeout = timeout;
+                record.syncHandleTotal = static_cast<u8>(numHandles);
+                for (size_t i{}; i < objectTable.size() && i < record.syncHandles.size(); i++) {
+                    auto &entry{record.syncHandles[i]};
+                    entry.handle = waitHandles[i];
+                    entry.type = objectTable[i]->objectType;
+                    if (entry.type == type::KType::KThread)
+                        entry.threadId = static_cast<i32>(std::static_pointer_cast<type::KThread>(objectTable[i])->id);
+                    record.syncHandleCount++;
+                }
+            }};
+
+            if (timeout > 0)
+                state.scheduler->TimedWaitSchedule(std::chrono::nanoseconds(timeout));
+            else
+                state.scheduler->WaitSchedule(false);
+        }
         lock.lock();
 
         state.thread->isCancellable = false;
@@ -753,6 +773,17 @@ namespace skyline::kernel::svc {
 
         KHandle ownerHandle{state.ctx->gpr.w0};
         KHandle requesterHandle{state.ctx->gpr.w2};
+
+        WaitTracker::Scope wait{state, WaitTracker::Record::Kind::MutexLock, [&](auto &record) {
+            record.address = reinterpret_cast<u64>(mutex);
+            record.handle = ownerHandle;
+            try {
+                record.ownerThreadId = static_cast<i32>(state.process->GetHandle<type::KThread>(ownerHandle)->id);
+            } catch (...) {
+                // An owner handle that doesn't belong to a thread leaves the owner unknown
+            }
+        }};
+
         auto result{state.process->MutexLock(state.thread, mutex, ownerHandle, requesterHandle)};
         if (result == Result{})
             Logger::Debug("Locked 0x{:X}", mutex);
@@ -792,6 +823,12 @@ namespace skyline::kernel::svc {
 
         i64 timeout{static_cast<i64>(state.ctx->gpr.x3)};
         Logger::Debug("Waiting on 0x{:X} with 0x{:X} for {}ns", conditional, mutex, timeout);
+
+        WaitTracker::Scope wait{state, WaitTracker::Record::Kind::ConditionVariable, [&](auto &record) {
+            record.address = reinterpret_cast<u64>(conditional);
+            record.secondAddress = reinterpret_cast<u64>(mutex);
+            record.timeout = timeout;
+        }};
 
         auto result{state.process->ConditionVariableWait(conditional, mutex, requesterHandle, timeout)};
         if (result == Result{})
@@ -844,6 +881,10 @@ namespace skyline::kernel::svc {
 
     void SendSyncRequest(const DeviceState &state) {
         SchedulerScopedLock schedulerLock(state);
+        WaitTracker::Scope wait{state, WaitTracker::Record::Kind::Ipc, [&](auto &record) {
+            record.handle = static_cast<KHandle>(state.ctx->gpr.x0);
+        }};
+
         state.os->serviceManager.SyncRequestHandler(static_cast<KHandle>(state.ctx->gpr.x0));
         state.ctx->gpr.w0 = Result{};
     }
@@ -1233,6 +1274,13 @@ namespace skyline::kernel::svc {
         auto arbitrationType{static_cast<ArbitrationType>(static_cast<u32>(state.ctx->gpr.w1))};
         u32 value{state.ctx->gpr.w2};
         i64 timeout{static_cast<i64>(state.ctx->gpr.x3)};
+
+        WaitTracker::Scope wait{state, WaitTracker::Record::Kind::Address, [&](auto &record) {
+            record.address = reinterpret_cast<u64>(address);
+            record.arbitrationType = static_cast<u32>(arbitrationType);
+            record.value = value;
+            record.timeout = timeout;
+        }};
 
         Result result;
         switch (arbitrationType) {

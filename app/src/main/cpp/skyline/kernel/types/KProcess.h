@@ -86,6 +86,13 @@ namespace skyline {
             void LogThreadStates();
 
             /**
+             * @brief Copies the list of threads without waiting for it to be unlocked
+             * @param output Replaced with the threads, the index of each thread is its id
+             * @return If the list could be read, it can't be while threads are being created or killed
+             */
+            bool TryCopyThreads(std::vector<std::shared_ptr<KThread>> &output);
+
+            /**
              * @brief This initializes the process heap and TLS Error Context slot pointer, it should be called prior to creating the first thread
              * @note This requires VMM regions to be initialized, it will map heap at an arbitrary location otherwise
              */

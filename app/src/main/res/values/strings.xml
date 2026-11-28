@@ -288,4 +288,8 @@
     <string name="game_delete">Delete</string>
     <string name="game_data_close_game">Close the running game first</string>
     <string name="game_data_operation_failed">Operation failed: %1$s</string>
+    <!-- Blocked threads log -->
+    <string name="log_blocked_threads">Log blocked threads</string>
+    <string name="log_blocked_threads_enabled">Threads that stay blocked for 5 seconds or more are reported in the log with what they wait for (needs log level Info or higher)</string>
+    <string name="log_blocked_threads_disabled">Blocked threads are not reported</string>
 </resources>

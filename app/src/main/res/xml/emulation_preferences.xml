@@ -194,6 +194,12 @@
             app:useSimpleSummaryProvider="true" />
         <SwitchPreferenceCompat
             android:defaultValue="false"
+            android:summaryOff="@string/log_blocked_threads_disabled"
+            android:summaryOn="@string/log_blocked_threads_enabled"
+            app:key="log_blocked_threads"
+            app:title="@string/log_blocked_threads" />
+        <SwitchPreferenceCompat
+            android:defaultValue="false"
             android:summaryOff="@string/validation_layer_disabled"
             android:summaryOn="@string/validation_layer_enabled"
             app:key="validation_layer"

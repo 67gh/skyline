@@ -39,6 +39,15 @@ namespace skyline::kernel::type {
         }
     }
 
+    bool KProcess::TryCopyThreads(std::vector<std::shared_ptr<KThread>> &output) {
+        std::unique_lock lock{threadMutex, std::try_to_lock};
+        if (!lock)
+            return false;
+
+        output = threads;
+        return true;
+    }
+
     void KProcess::Kill(bool join, bool all, bool disableCreation) {
         Logger::Warn("Killing {}{}KProcess{}", join ? "and joining " : "", all ? "all threads in " : "HOS-0 in ", disableCreation ? " with new thread creation disabled" : "");
         Logger::EmulationContext.Flush();

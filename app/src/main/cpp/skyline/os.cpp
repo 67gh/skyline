@@ -13,6 +13,7 @@
 #include "loader/xci.h"
 #include "os.h"
 #include "stall_watchdog.h"
+#include "blocked_thread_monitor.h"
 
 namespace skyline::kernel {
     OS::OS(
@@ -77,6 +78,11 @@ namespace skyline::kernel {
         }
 
         StallWatchdog stallWatchdog{state}; // Reports a frozen game (no frame presented), it is joined when this function returns
+
+        // Mirror the "log blocked threads" option into the wait tracker (it can change while the game runs), the monitor reports threads that stay blocked and is joined when this function returns
+        WaitTracker::Enabled = *state.settings->logBlockedThreads;
+        state.settings->logBlockedThreads.AddCallback([](const bool &enabled) { WaitTracker::Enabled = enabled; });
+        BlockedThreadMonitor blockedThreadMonitor{state};
 
         Logger::Info("Boot: InitializeHeapTls begin");
         process->InitializeHeapTls();

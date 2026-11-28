@@ -273,4 +273,8 @@
     <string name="game_delete">Supprimer</string>
     <string name="game_data_close_game">Fermez d\'abord le jeu en cours</string>
     <string name="game_data_operation_failed">Échec de l\'opération : %1$s</string>
+    <!-- Blocked threads log -->
+    <string name="log_blocked_threads">Journaliser les threads bloqués</string>
+    <string name="log_blocked_threads_enabled">Les threads bloqués depuis 5 secondes ou plus sont signalés dans le journal avec ce qu\'ils attendent (niveau de log Info ou supérieur requis)</string>
+    <string name="log_blocked_threads_disabled">Les threads bloqués ne sont pas signalés</string>
 </resources>

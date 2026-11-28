@@ -3,6 +3,7 @@
 
 #include <cxxabi.h>
 #include <common/trace.h>
+#include <kernel/wait_tracker.h>
 #include "base_service.h"
 
 namespace skyline::service {
@@ -26,6 +27,7 @@ namespace skyline::service {
         try {
             function = GetServiceFunction(functionId, request.isTipc);
             Logger::DebugNoPrefix("Service: {}", function.name);
+            kernel::WaitTracker::SetIpcFunction(state, function.name);
         } catch (const std::out_of_range &) {
             Logger::Warn("Cannot find {0} function in service '{1}': 0x{2:X} ({2})", request.isTipc ? "TIPC" : "HIPC", GetName(), static_cast<u32>(functionId));
             return {};

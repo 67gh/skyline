@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <array>
+#include <chrono>
 #include <csetjmp>
 #include <nce/guest.h>
 #include <kernel/scheduler.h>
@@ -75,6 +77,49 @@ namespace skyline {
             bool isCancellable{false}; //!< If the thread is currently in a position where it's cancellable
             bool cancelSync{false}; //!< Whether to cancel the SvcWaitSynchronization call this thread currently is in/the next one it joins
             type::KSyncObject *wakeObject{}; //!< A pointer to the synchronization object responsible for waking this thread up
+
+            /**
+             * @brief Describes what a thread is currently blocked on, it is filled in by blocking SVCs while the "log blocked threads" option is enabled (see WaitTracker)
+             */
+            struct WaitRecord {
+                enum class Kind : u8 {
+                    None, //!< The thread isn't blocked
+                    Sleep, //!< svcSleepThread with a timeout
+                    Synchronization, //!< svcWaitSynchronization
+                    MutexLock, //!< svcArbitrateLock
+                    ConditionVariable, //!< svcWaitProcessWideKeyAtomic
+                    Address, //!< svcWaitForAddress
+                    Ipc, //!< svcSendSyncRequest
+                };
+
+                /**
+                 * @brief A kernel object that svcWaitSynchronization is waiting on
+                 */
+                struct SyncHandle {
+                    KHandle handle{};
+                    KType type{};
+                    i32 threadId{-1}; //!< The id of the thread if the object is one, -1 otherwise
+                };
+
+                Kind kind{Kind::None};
+                u64 episode{}; //!< Identifies the wait, it changes every time the thread starts a new one
+                std::chrono::steady_clock::time_point start{}; //!< When the wait started
+                i64 timeout{-1}; //!< The timeout in nanoseconds, negative if there is none
+                u64 address{}; //!< The mutex, condition variable key or arbitrated address
+                u64 secondAddress{}; //!< The mutex used together with a condition variable
+                u32 value{}; //!< The value compared against by an address arbitration
+                u32 arbitrationType{}; //!< The type of an address arbitration
+                KHandle handle{}; //!< The mutex owner handle or the IPC session handle
+                i32 ownerThreadId{-1}; //!< The id of the thread that holds the mutex, -1 if unknown
+                std::array<SyncHandle, 8> syncHandles{};
+                u8 syncHandleCount{}; //!< How many entries of `syncHandles` are filled in
+                u8 syncHandleTotal{}; //!< How many handles were passed to svcWaitSynchronization
+                const char *ipcFunction{}; //!< The HLE service function handling an IPC request, null until it is known
+            };
+
+            std::mutex waitRecordMutex; //!< Synchronizes access to `waitRecord` and `waitEpisode`, it is only ever held for a copy
+            WaitRecord waitRecord; //!< What the thread is currently blocked on, only maintained while blocked-thread logging is enabled
+            u64 waitEpisode{}; //!< Incremented every time the thread starts a tracked wait
 
             bool isPaused{false}; //!< If the thread is currently paused and not runnable
             bool insertThreadOnResume{false}; //!< If the thread should be inserted into the scheduler when it resumes (used for pausing threads during sleep/sync)
