@@ -14,6 +14,7 @@
 #include "os.h"
 #include "stall_watchdog.h"
 #include "blocked_thread_monitor.h"
+#include "common/settings.h"
 
 namespace skyline::kernel {
     OS::OS(
