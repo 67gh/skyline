@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright © 2020 Skyline Team and Contributors (https://github.com/skyline-emu/)
 
+#include <atomic>
 #include <nce.h>
 #include <os.h>
 #include <common/trace.h>
@@ -145,6 +146,16 @@ namespace skyline::kernel::type {
                 return failOnOutdated ? result::InvalidCurrentMemory : Result{};
 
             return result::InvalidHandle;
+        }
+
+        if (owner == thread) {
+            // A thread can't wait for a mutex it owns: the lock below would take the same non-recursive waiterMutex twice, which never succeeds (std::lock keeps retrying) and freezes this thread and everything that waits on it
+            // The guest passed its own handle as the owner, handle it like an outdated mutex and let the guest look at the value again
+            static std::atomic<u32> selfLockCount{};
+            if (selfLockCount.fetch_add(1) < 8) // Bounded so that a guest retrying in a loop can't flood the log
+                Logger::Warn("Thread #{} tried to lock mutex 0x{:X} whose owner is itself (owner handle 0x{:X}, tag 0x{:X}), value 0x{:X}", thread->id, reinterpret_cast<uintptr_t>(mutex), ownerHandle, tag, __atomic_load_n(mutex, __ATOMIC_SEQ_CST));
+
+            return failOnOutdated ? result::InvalidCurrentMemory : Result{};
         }
 
         bool isHighestPriority;

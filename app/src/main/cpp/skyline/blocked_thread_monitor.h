@@ -197,6 +197,10 @@ namespace skyline {
                     break;
 
                 auto owner{static_cast<size_t>(record.ownerThreadId)};
+                if (owner == current) {
+                    chain += fmt::format("\n    SELF-LOCK: T{} waits for a mutex whose owner is T{} itself, it can never be woken up", current, current);
+                    break;
+                }
                 if (std::find(visited.begin(), visited.end(), owner) != visited.end()) {
                     chain += fmt::format("\n    DEADLOCK: T{} holds a mutex that T{} waits for and is itself waiting for a mutex held by a thread in this chain", owner, current);
                     break;

@@ -165,15 +165,18 @@ object GameDataManager {
     }
 
     /**
-     * Replaces every save of the game with the content of a zip produced by [exportSaves]
+     * Replaces every save of the game with the content of a zip
      * @note [input] is closed
+     * @note Besides the archives produced by [exportSaves] this accepts the layouts used by other emulators and by manual backups: a `<titleId>/` folder, `<user>/<titleId>/`, `nand/user/save/0000000000000000/<user>/<titleId>/`
+     * or just the files of the save with no folder at all. The user folder of the archive is replaced by the user of this emulator since the profile IDs of other emulators don't match
      * @note The archive is fully extracted and validated in a staging directory before anything existing is touched, the swap then moves directories with renames and rolls back on failure
-     * @throws WrongGameArchiveException If the archive holds anything other than save data of this game, nothing is imported then
-     * @throws InvalidSaveArchiveException If the archive is malformed, unsafe or too large
+     * @throws WrongGameArchiveException If the archive holds save data of other games only, nothing is imported then
+     * @throws InvalidSaveArchiveException If the archive is malformed, unsafe, too large or mixes several profiles of the game
      */
     fun importSaves(filesDir : File, titleId : String, input : InputStream) {
         val id = checkedTitleId(titleId)
         val root = userRoot(filesDir)
+        val localUser = localUserDirectory(root)
 
         // Same filesystem as the saves so that the final swap can use renames
         val workDirectory = File(filesDir, "switch/.save_import_$id")
@@ -188,11 +191,19 @@ object GameDataManager {
             }
         }
         val staging = File(workDirectory, "staging")
+        val rawStaging = File(workDirectory, "raw")
         val backup = File(workDirectory, "backup")
 
         var keepWorkDirectory = false
         try {
-            extractValidated(input, staging, id)
+            val layout = extractMapped(input, staging, rawStaging, id, localUser)
+            if (layout == Layout.Raw) {
+                // The archive only holds the files of the save, place them where the game's save of the local user lives
+                val target = File(staging, "save/$AccountSaveSpace/$localUser/$id")
+                target.parentFile?.mkdirs()
+                if (!rawStaging.renameTo(target))
+                    throw IOException("Failed to prepare the imported saves")
+            }
 
             val staged = stagedSaveDirectories(staging, id)
             if (staged.isEmpty())
@@ -208,6 +219,21 @@ object GameDataManager {
         }
     }
 
+    private const val ZeroUserDirectory = "00000000000000000000000000000000" //!< The user folder of device saves
+    private const val DefaultUserDirectory = "00000000000000000000000000000001" //!< The user folder of the only account the emulator exposes to games (`constant::DefaultUserId`)
+
+    private val titleIdLikeRegex = Regex("[0-9A-Fa-f]{16}")
+
+    private val containerNames = setOf("save", "nand", "user", "cache", "switch", AccountSaveSpace)
+
+    /**
+     * @return The user folder that the saves of this emulator live in, the one that already exists if there is a single one
+     */
+    private fun localUserDirectory(root : File) : String {
+        val existing = File(root, "save/$AccountSaveSpace").listFiles { file -> file.isDirectory && userIdRegex.matches(file.name) && file.name != ZeroUserDirectory }
+        return existing?.singleOrNull()?.name ?: DefaultUserDirectory
+    }
+
     /**
      * Splits a zip entry name into its path components
      * @return null if the name is unsafe (absolute, backslashes, `.` or `..` components)
@@ -221,29 +247,61 @@ object GameDataManager {
         return parts
     }
 
-    private fun isSavePathOfTitle(parts : List<String>, titleId : String) = when {
-        parts.size >= 4 && parts[0] == "save" && parts[1] == AccountSaveSpace && userIdRegex.matches(parts[2]) && parts[3] == titleId -> true
-        parts.size >= 3 && parts[0] == "save" && parts[1] == "cache" && parts[2] == titleId -> true
-        else -> false
+    private enum class Bucket {
+        Ignore, //!< A parent folder that carries no data
+        OtherTitle, //!< Data that belongs to another game
+        Saves, //!< Data of this game with a known place in the save tree
+        Raw, //!< Data that doesn't say which game it belongs to
     }
+
+    private enum class Layout { Saves, Raw }
 
     /**
-     * @return If the directory is a parent that some archivers emit explicitly (`save/`, `save/0000000000000000/`, ...), such entries carry no data and are skipped
+     * @param parts The path components below the staging directory (or below the raw directory for [Bucket.Raw])
+     * @param archiveUser The user folder the entry was found in, null if it has none or is a device save
      */
-    private fun isAncestorOfSavePath(parts : List<String>) = when (parts.size) {
-        1 -> parts[0] == "save"
-        2 -> parts[0] == "save" && (parts[1] == AccountSaveSpace || parts[1] == "cache")
-        3 -> parts[0] == "save" && parts[1] == AccountSaveSpace && userIdRegex.matches(parts[2])
-        else -> false
+    private class MappedEntry(val bucket : Bucket, val parts : List<String> = emptyList(), val archiveUser : String? = null)
+
+    /**
+     * Decides what an archive entry is and where it goes, whatever tool or emulator produced the archive
+     */
+    private fun mapEntry(parts : List<String>, isDirectory : Boolean, titleId : String, localUser : String) : MappedEntry {
+        val titleIndex = parts.indexOfFirst { it.equals(titleId, ignoreCase = true) }
+        if (titleIndex >= 0) {
+            val prefix = parts.subList(0, titleIndex)
+            val suffix = parts.subList(titleIndex + 1, parts.size)
+
+            if (prefix.lastOrNull()?.equals("cache", ignoreCase = true) == true)
+                return MappedEntry(Bucket.Saves, listOf("save", "cache", titleId) + suffix)
+
+            val archiveUser = prefix.lastOrNull { userIdRegex.matches(it.uppercase()) }?.uppercase()
+            // Device saves keep their own folder, every other profile ID is replaced by the one of this emulator
+            val user = if (archiveUser == ZeroUserDirectory) ZeroUserDirectory else localUser
+            return MappedEntry(Bucket.Saves, listOf("save", AccountSaveSpace, user, titleId) + suffix, archiveUser?.takeIf { it != ZeroUserDirectory })
+        }
+
+        if (isDirectory && parts.all { it in containerNames || userIdRegex.matches(it.uppercase()) })
+            return MappedEntry(Bucket.Ignore)
+
+        if (parts.any { titleIdLikeRegex.matches(it) && it != AccountSaveSpace })
+            return MappedEntry(Bucket.OtherTitle)
+
+        return MappedEntry(Bucket.Raw, parts)
     }
 
-    private fun extractValidated(input : InputStream, staging : File, titleId : String) {
+    private fun extractMapped(input : InputStream, staging : File, rawStaging : File, titleId : String, localUser : String) : Layout {
         if (!staging.mkdirs())
             throw IOException("Failed to create the staging directory")
         val stagingPath = staging.canonicalPath + File.separator
+        val rawPath = rawStaging.canonicalPath + File.separator
 
         var entries = 0
+        var files = 0
+        var saves = 0
+        var raw = 0
+        var otherTitles = 0
         var totalBytes = 0L
+        val archiveUsers = mutableSetOf<String>()
         val buffer = ByteArray(CopyBufferSize)
 
         ZipInputStream(input.buffered()).use { zip ->
@@ -253,13 +311,27 @@ object GameDataManager {
                     throw InvalidSaveArchiveException("The archive has too many entries")
 
                 val parts = splitEntryName(entry.name) ?: throw InvalidSaveArchiveException("The archive has an unsafe entry name")
-                if (entry.isDirectory && isAncestorOfSavePath(parts))
-                    continue
-                if (!isSavePathOfTitle(parts, titleId))
-                    throw WrongGameArchiveException()
+                val mapped = mapEntry(parts, entry.isDirectory, titleId, localUser)
+                when (mapped.bucket) {
+                    Bucket.Ignore -> continue
+                    Bucket.OtherTitle -> {
+                        otherTitles++
+                        continue
+                    }
+                    Bucket.Saves -> saves++
+                    Bucket.Raw -> raw++
+                }
 
-                val target = File(staging, parts.joinToString("/"))
-                if (!target.canonicalPath.startsWith(stagingPath)) // Defence in depth on top of splitEntryName (Zip Slip)
+                mapped.archiveUser?.let {
+                    archiveUsers.add(it)
+                    if (archiveUsers.size > 1)
+                        throw InvalidSaveArchiveException("The archive holds saves of several profiles, they can't be merged")
+                }
+
+                val base = if (mapped.bucket == Bucket.Saves) staging else rawStaging
+                val basePath = if (mapped.bucket == Bucket.Saves) stagingPath else rawPath
+                val target = File(base, mapped.parts.joinToString("/"))
+                if (!target.canonicalPath.startsWith(basePath)) // Defence in depth on top of splitEntryName (Zip Slip)
                     throw InvalidSaveArchiveException("The archive has an unsafe entry name")
 
                 if (entry.isDirectory) {
@@ -272,6 +344,7 @@ object GameDataManager {
                 if (!parent.isDirectory && !parent.mkdirs())
                     throw IOException("Failed to create ${parent.name}")
 
+                files++
                 target.outputStream().buffered().use { out ->
                     while (true) {
                         val read = zip.read(buffer)
@@ -288,6 +361,12 @@ object GameDataManager {
 
         if (entries == 0)
             throw InvalidSaveArchiveException("The archive is empty")
+
+        return when {
+            saves > 0 -> if (files > 0) Layout.Saves else throw InvalidSaveArchiveException("The archive contains no files")
+            otherTitles == 0 && raw > 0 -> if (files > 0) Layout.Raw else throw InvalidSaveArchiveException("The archive contains no files")
+            else -> throw WrongGameArchiveException()
+        }
     }
 
     /**
