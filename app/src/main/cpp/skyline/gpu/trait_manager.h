@@ -81,6 +81,20 @@ namespace skyline::gpu {
             bool brokenSpirvVectorAccessChain{}; //!< [Qualcomm Proprietary] A bug that causes SPIR-V OpAccessChains to work incorrectly when used to index vector arrays
             bool brokenDynamicStateVertexBindings{};  //!< [ARM Proprietary] A bug that causes VK_EXT_dynamic_state vertex bindings not to work correctly
 
+            /**
+             * @brief The architecture generation of an Arm Mali GPU, it is the level at which Mali drivers share behaviour and bugs
+             */
+            enum class MaliArchitecture : u8 {
+                Unknown, //!< Not a Mali GPU or not a model that is known
+                Midgard, //!< T-series
+                Bifrost, //!< G31, G51, G52, G71, G72, G76
+                Valhall, //!< G57, G68, G77, G78, G310, G510, G610, G710
+                FifthGen, //!< G615, G715, G620, G720, G725, G925 (Immortalis included)
+            };
+
+            MaliArchitecture maliArchitecture{MaliArchitecture::Unknown}; //!< [ARM Proprietary] The architecture generation of the Mali GPU
+            std::string maliModel; //!< [ARM Proprietary] The model part of the Mali device name (e.g. "G78"), empty if it couldn't be read
+
             u32 maxSubpassCount{std::numeric_limits<u32>::max()}; //!< The maximum amount of subpasses within a renderpass, this is limited to 64 on older Adreno proprietary drivers
             vk::QueueGlobalPriorityEXT maxGlobalPriority{vk::QueueGlobalPriorityEXT::eMedium}; //!< The highest allowed global priority of the queue, drivers will not allow higher priorities to be set on queues
 

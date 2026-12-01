@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright © 2021 Skyline Team and Contributors (https://github.com/skyline-emu/)
 
+#include <charconv>
 #include <adrenotools/bcenabler.h>
 #include "trait_manager.h"
 
@@ -227,6 +228,68 @@ namespace skyline::gpu {
         );
     }
 
+    /**
+     * @brief Identifies the architecture generation of an Arm GPU from its device name (e.g. "Mali-G78", "Mali-G715-Immortalis MC11", "Immortalis-G925")
+     * @param model Set to the model part of the name (e.g. "G78") if one was found
+     */
+    static TraitManager::QuirkManager::MaliArchitecture ParseMaliArchitecture(std::string_view deviceName, std::string &model) {
+        using Architecture = TraitManager::QuirkManager::MaliArchitecture;
+
+        std::string_view remainder;
+        if (auto position{deviceName.find("Mali-")}; position != std::string_view::npos)
+            remainder = deviceName.substr(position + 5);
+        else if (auto immortalis{deviceName.find("Immortalis-")}; immortalis != std::string_view::npos)
+            remainder = deviceName.substr(immortalis + 11);
+        else
+            return Architecture::Unknown;
+
+        if (remainder.empty() || (remainder[0] != 'G' && remainder[0] != 'T'))
+            return Architecture::Unknown;
+
+        size_t digitsEnd{1};
+        while (digitsEnd < remainder.size() && remainder[digitsEnd] >= '0' && remainder[digitsEnd] <= '9')
+            digitsEnd++;
+        if (digitsEnd == 1)
+            return Architecture::Unknown;
+
+        model = std::string{remainder.substr(0, digitsEnd)};
+        if (remainder[0] == 'T')
+            return Architecture::Midgard;
+
+        u32 number{};
+        auto [end, error] = std::from_chars(remainder.data() + 1, remainder.data() + digitsEnd, number);
+        if (error != std::errc{})
+            return Architecture::Unknown;
+
+        switch (number) {
+            case 31:
+            case 51:
+            case 52:
+            case 71:
+            case 72:
+            case 76:
+                return Architecture::Bifrost;
+            case 57:
+            case 68:
+            case 77:
+            case 78:
+            case 310:
+            case 510:
+            case 610:
+            case 710:
+                return Architecture::Valhall;
+            case 615:
+            case 620:
+            case 715:
+            case 720:
+            case 725:
+            case 925:
+                return Architecture::FifthGen;
+            default:
+                return Architecture::Unknown;
+        }
+    }
+
     TraitManager::QuirkManager::QuirkManager(const vk::PhysicalDeviceProperties &deviceProperties, const vk::PhysicalDeviceDriverProperties &driverProperties) {
         switch (driverProperties.driverID) {
             case vk::DriverId::eQualcommProprietary: {
@@ -261,6 +324,9 @@ namespace skyline::gpu {
             }
 
             case vk::DriverId::eArmProprietary: {
+                // Identify the GPU so that the log tells which Mali generation reproduces a problem, quirks that only apply to some generations belong below this line
+                maliArchitecture = ParseMaliArchitecture(std::string{deviceProperties.deviceName.data()}, maliModel);
+
                 if (deviceProperties.driverVersion < VK_MAKE_VERSION(42, 0, 0))
                     brokenDynamicStateVertexBindings = true;
 
@@ -286,9 +352,29 @@ namespace skyline::gpu {
     }
 
     std::string TraitManager::QuirkManager::Summary() {
+        const char *maliArchitectureName;
+        switch (maliArchitecture) {
+            case MaliArchitecture::Midgard:
+                maliArchitectureName = "Midgard";
+                break;
+            case MaliArchitecture::Bifrost:
+                maliArchitectureName = "Bifrost";
+                break;
+            case MaliArchitecture::Valhall:
+                maliArchitectureName = "Valhall";
+                break;
+            case MaliArchitecture::FifthGen:
+                maliArchitectureName = "5th Gen";
+                break;
+            default:
+                maliArchitectureName = "Unknown";
+                break;
+        }
+        std::string mali{maliModel.empty() ? std::string{"N/A"} : fmt::format("{} ({})", maliArchitectureName, maliModel)};
+
         return fmt::format(
-            "\n* Needs Individual Texture Binding Writes: {}\n* VkImage Mutable Format is costly: {}\n* Adreno Relaxed Format Aliasing: {}\n* Adreno Broken Format Reporting: {}\n* Relaxed Render Pass Compatibility: {}\n* Max Subpass Count: {}\n* Max Global Queue Priority: {}",
-            needsIndividualTextureBindingWrites, vkImageMutableFormatCostly, adrenoRelaxedFormatAliasing, adrenoBrokenFormatReport, relaxedRenderPassCompatibility, maxSubpassCount, vk::to_string(maxGlobalPriority)
+            "\n* Needs Individual Texture Binding Writes: {}\n* VkImage Mutable Format is costly: {}\n* Adreno Relaxed Format Aliasing: {}\n* Adreno Broken Format Reporting: {}\n* Relaxed Render Pass Compatibility: {}\n* Max Subpass Count: {}\n* Max Global Queue Priority: {}\n* Mali Architecture: {}",
+            needsIndividualTextureBindingWrites, vkImageMutableFormatCostly, adrenoRelaxedFormatAliasing, adrenoBrokenFormatReport, relaxedRenderPassCompatibility, maxSubpassCount, vk::to_string(maxGlobalPriority), mali
         );
     }
 

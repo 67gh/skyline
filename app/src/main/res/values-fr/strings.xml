@@ -277,4 +277,17 @@
     <string name="log_blocked_threads">Journaliser les threads bloqués</string>
     <string name="log_blocked_threads_enabled">Les threads bloqués depuis 5 secondes ou plus sont signalés dans le journal avec ce qu\'ils attendent (niveau de log Info ou supérieur requis)</string>
     <string name="log_blocked_threads_disabled">Les threads bloqués ne sont pas signalés</string>
+    <!-- GPU driver download -->
+    <string name="gpu_driver_download">Télécharger</string>
+    <string name="gpu_driver_download_title">Télécharger un driver GPU</string>
+    <string name="gpu_driver_add_repository">Ajouter un dépôt GitHub…</string>
+    <string name="gpu_driver_repository_hint">propriétaire/dépôt ou URL GitHub</string>
+    <string name="gpu_driver_repository_invalid">Ce n\'est pas un dépôt GitHub valide</string>
+    <string name="gpu_driver_fetching">Recherche des drivers disponibles…</string>
+    <string name="gpu_driver_no_releases">Aucun driver téléchargeable dans ce dépôt</string>
+    <string name="gpu_driver_pick_release">Choisissez un driver</string>
+    <string name="gpu_driver_download_confirm_title">Installer ce driver ?</string>
+    <string name="gpu_driver_download_confirm_message">%1$s depuis %2$s. Un driver est du code natif exécuté dans l\'application, n\'installez que des drivers de sources de confiance.</string>
+    <string name="gpu_driver_download_progress">Téléchargement du driver… %1$d%%</string>
+    <string name="gpu_driver_download_failed">Échec du téléchargement : %1$s</string>
 </resources>

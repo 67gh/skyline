@@ -8,13 +8,18 @@ package emu.skyline.preference
 import android.content.Intent
 import android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
 import android.os.Bundle
+import android.text.InputType
+import android.text.format.Formatter
 import android.view.ViewTreeObserver
+import android.widget.EditText
+import android.widget.FrameLayout
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.coordinatorlayout.widget.CoordinatorLayout
 import androidx.core.view.WindowCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.viewbinding.ViewBinding
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import dagger.hilt.android.AndroidEntryPoint
 import emu.skyline.R
@@ -26,6 +31,11 @@ import emu.skyline.data.AppItem
 import emu.skyline.data.AppItemTag
 import emu.skyline.databinding.GpuDriverActivityBinding
 import emu.skyline.settings.EmulationSettings
+import emu.skyline.utils.DriverAsset
+import emu.skyline.utils.DriverRelease
+import emu.skyline.utils.DriverSource
+import emu.skyline.utils.DriverVendor
+import emu.skyline.utils.GpuDriverDownloader
 import emu.skyline.utils.GpuDriverHelper
 import emu.skyline.utils.GpuDriverInstallResult
 import emu.skyline.utils.WindowInsetsHelper
@@ -33,6 +43,8 @@ import emu.skyline.utils.serializable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * This activity is used to manage the installed gpu drivers and select one to use.
@@ -131,6 +143,7 @@ class GpuDriverActivity : AppCompatActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsHelper.applyToActivity(binding.root, binding.driverList)
         WindowInsetsHelper.addMargin(binding.addDriverButton, bottom = true)
+        WindowInsetsHelper.addMargin(binding.downloadDriverButton, bottom = true)
 
         setSupportActionBar(binding.titlebar.toolbar)
         supportActionBar?.apply {
@@ -189,7 +202,139 @@ class GpuDriverActivity : AppCompatActivity() {
             installCallback.launch(intent)
         }
 
+        binding.downloadDriverButton.setOnClickListener { showSourceDialog() }
+
         populateAdapter()
+    }
+
+    private fun setDownloadBusy(busy : Boolean) {
+        binding.downloadDriverButton.isEnabled = !busy
+        binding.addDriverButton.isEnabled = !busy
+    }
+
+    /**
+     * Lets the user pick the repository to download from, only the ones for the GPU of this device are offered
+     */
+    private fun showSourceDialog() {
+        val vendor = if (GpuDriverHelper.isMaliGpu()) DriverVendor.Mali else DriverVendor.Turnip
+        val sources = GpuDriverDownloader.getSources(this).filter { it.vendor == vendor }
+        val entries = sources.map { "${it.label} (${it.slug})" } + getString(R.string.gpu_driver_add_repository)
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.gpu_driver_download_title)
+            .setItems(entries.toTypedArray()) { _, which ->
+                if (which < sources.size)
+                    loadReleases(sources[which])
+                else
+                    promptCustomSource(vendor)
+            }
+            .show()
+    }
+
+    private fun promptCustomSource(vendor : DriverVendor) {
+        val input = EditText(this).apply {
+            hint = getString(R.string.gpu_driver_repository_hint)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine()
+        }
+        val padding = (24 * resources.displayMetrics.density).toInt()
+        val container = FrameLayout(this).apply {
+            setPadding(padding, padding / 2, padding, 0)
+            addView(input)
+        }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.gpu_driver_add_repository)
+            .setView(container)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                val source = GpuDriverDownloader.addCustomSource(this, input.text.toString(), vendor)
+                if (source == null)
+                    Snackbar.make(binding.root, R.string.gpu_driver_repository_invalid, Snackbar.LENGTH_LONG).show()
+                else
+                    loadReleases(source)
+            }
+            .show()
+    }
+
+    private fun loadReleases(source : DriverSource) {
+        setDownloadBusy(true)
+        val snackbar = Snackbar.make(binding.root, R.string.gpu_driver_fetching, Snackbar.LENGTH_INDEFINITE).also { it.show() }
+
+        GpuDriverDownloader.ioScope.launch {
+            val result = runCatching { GpuDriverDownloader.fetchReleases(source) }
+
+            withContext(Dispatchers.Main) {
+                snackbar.dismiss()
+                setDownloadBusy(false)
+
+                if (!isFinishing && !isDestroyed) {
+                    result.fold({ releases ->
+                        if (releases.isEmpty())
+                            Snackbar.make(binding.root, R.string.gpu_driver_no_releases, Snackbar.LENGTH_LONG).show()
+                        else
+                            showReleaseDialog(source, releases)
+                    }, {
+                        Snackbar.make(binding.root, getString(R.string.gpu_driver_download_failed, it.localizedMessage ?: it.javaClass.simpleName), Snackbar.LENGTH_LONG).show()
+                    })
+                }
+            }
+        }
+    }
+
+    private fun showReleaseDialog(source : DriverSource, releases : List<DriverRelease>) {
+        val entries = releases.flatMap { release -> release.assets.map { release to it } }.take(60)
+        val labels = entries.map { (release, asset) -> "${release.tag} - ${asset.name} (${Formatter.formatShortFileSize(this, asset.size)})" }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.gpu_driver_pick_release)
+            .setItems(labels.toTypedArray()) { _, which -> confirmDownload(source, entries[which].second) }
+            .show()
+    }
+
+    private fun confirmDownload(source : DriverSource, asset : DriverAsset) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.gpu_driver_download_confirm_title)
+            .setMessage(getString(R.string.gpu_driver_download_confirm_message, asset.name, source.slug))
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.gpu_driver_download) { _, _ -> downloadAndInstall(source, asset) }
+            .show()
+    }
+
+    private fun downloadAndInstall(source : DriverSource, asset : DriverAsset) {
+        setDownloadBusy(true)
+        val appContext = applicationContext
+        val snackbar = Snackbar.make(binding.root, getString(R.string.gpu_driver_download_progress, 0), Snackbar.LENGTH_INDEFINITE).also { it.show() }
+
+        GpuDriverDownloader.ioScope.launch {
+            val target = File(appContext.cacheDir, "driver_downloads/driver.zip")
+            var lastPercent = -1
+
+            val result = runCatching {
+                GpuDriverDownloader.download(source, asset, target) { downloaded, total ->
+                    if (total > 0) {
+                        val percent = (downloaded * 100 / total).toInt().coerceIn(0, 100)
+                        if (percent != lastPercent) {
+                            lastPercent = percent
+                            runOnUiThread { snackbar.setText(appContext.getString(R.string.gpu_driver_download_progress, percent)) }
+                        }
+                    }
+                }
+                GpuDriverHelper.installDriver(appContext, target)
+            }
+            target.delete()
+
+            withContext(Dispatchers.Main) {
+                snackbar.dismiss()
+                setDownloadBusy(false)
+
+                val message = result.fold({ resolveInstallResultString(it) }, { getString(R.string.gpu_driver_download_failed, it.localizedMessage ?: it.javaClass.simpleName) })
+                Snackbar.make(binding.root, message, Snackbar.LENGTH_LONG).show()
+
+                if (result.getOrNull() == GpuDriverInstallResult.Success && !isFinishing && !isDestroyed)
+                    populateAdapter()
+            }
+        }
     }
 
     private fun resolveInstallResultString(result : GpuDriverInstallResult) = when (result) {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright © 2021 Skyline Team and Contributors (https://github.com/skyline-emu/)
 
+#include <unistd.h>
 #include <dlfcn.h>
 #include <adrenotools/driver.h>
 #include <os.h>
@@ -344,9 +345,12 @@ namespace skyline::gpu {
 
         // If the user has selected a custom driver, try to load it
         if (!(*state.settings->gpuDriver).empty()) {
+            // The file redirect and GPU mapping import hooks only exist for Adreno (KGSL), any other GPU (e.g. Mali) loads a custom driver without them
+            const int customDriverFlags{access("/dev/kgsl-3d0", F_OK) == 0 ? (ADRENOTOOLS_DRIVER_FILE_REDIRECT | ADRENOTOOLS_DRIVER_CUSTOM | ADRENOTOOLS_DRIVER_GPU_MAPPING_IMPORT) : ADRENOTOOLS_DRIVER_CUSTOM};
+
             libvulkanHandle = adrenotools_open_libvulkan(
                 RTLD_NOW,
-                ADRENOTOOLS_DRIVER_FILE_REDIRECT | ADRENOTOOLS_DRIVER_CUSTOM | ADRENOTOOLS_DRIVER_GPU_MAPPING_IMPORT,
+                customDriverFlags,
                 nullptr, // We require Android 10 so don't need to supply
                 state.os->nativeLibraryPath.c_str(),
                 (state.os->privateAppFilesPath + "gpu_drivers/" + *state.settings->gpuDriver + "/").c_str(),

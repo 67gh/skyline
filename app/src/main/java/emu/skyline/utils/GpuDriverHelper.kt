@@ -37,6 +37,11 @@ interface GpuDriverHelper {
         external fun supportsCustomDriverLoading() : Boolean
 
         /**
+         * @return `true` if the GPU is an Arm Mali, `false` otherwise (Adreno or unknown)
+         */
+        external fun isMaliGpu() : Boolean
+
+        /**
          * Queries the driver for manual max clock forcing support
          */
         external fun supportsForceMaxGpuClocks() : Boolean
@@ -167,6 +172,12 @@ interface GpuDriverHelper {
                 return GpuDriverInstallResult.InvalidMetadata
             }
 
+            // Packages can come from the internet, their names end up in file paths and in the path of the library that gets loaded
+            if (driverMetadata.libraryName.contains('/') || driverMetadata.libraryName.contains("..")) {
+                cleanup()
+                return GpuDriverInstallResult.InvalidMetadata
+            }
+
             // Check that the device satisfies the driver's minimum Android version requirements
             if (Build.VERSION.SDK_INT < driverMetadata.minApi) {
                 cleanup()
@@ -175,7 +186,13 @@ interface GpuDriverHelper {
 
             // Check that the driver is not already installed
             val installedDrivers = getInstalledDrivers(context)
-            val finalInstallDir = File(getDriversDirectory(context), driverMetadata.label)
+            val driversDirectory = getDriversDirectory(context)
+            val finalInstallDir = File(driversDirectory, driverMetadata.label)
+            if (finalInstallDir.canonicalFile.parentFile != driversDirectory.canonicalFile) {
+                // The package name tried to escape the drivers directory
+                cleanup()
+                return GpuDriverInstallResult.InvalidMetadata
+            }
             if (installedDrivers[finalInstallDir] != null) {
                 cleanup()
                 return GpuDriverInstallResult.AlreadyInstalled

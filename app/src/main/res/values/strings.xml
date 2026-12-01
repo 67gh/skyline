@@ -292,4 +292,17 @@
     <string name="log_blocked_threads">Log blocked threads</string>
     <string name="log_blocked_threads_enabled">Threads that stay blocked for 5 seconds or more are reported in the log with what they wait for (needs log level Info or higher)</string>
     <string name="log_blocked_threads_disabled">Blocked threads are not reported</string>
+    <!-- GPU driver download -->
+    <string name="gpu_driver_download">Download</string>
+    <string name="gpu_driver_download_title">Download a GPU driver</string>
+    <string name="gpu_driver_add_repository">Add a GitHub repository…</string>
+    <string name="gpu_driver_repository_hint">owner/repository or GitHub URL</string>
+    <string name="gpu_driver_repository_invalid">This is not a valid GitHub repository</string>
+    <string name="gpu_driver_fetching">Fetching the available drivers…</string>
+    <string name="gpu_driver_no_releases">No downloadable driver found in this repository</string>
+    <string name="gpu_driver_pick_release">Choose a driver</string>
+    <string name="gpu_driver_download_confirm_title">Install this driver?</string>
+    <string name="gpu_driver_download_confirm_message">%1$s from %2$s. A driver is native code that runs inside the app, only install drivers from sources you trust.</string>
+    <string name="gpu_driver_download_progress">Downloading the driver… %1$d%%</string>
+    <string name="gpu_driver_download_failed">Download failed: %1$s</string>
 </resources>

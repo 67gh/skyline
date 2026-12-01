@@ -35,9 +35,19 @@ static bool CheckKgslPresent() {
     return access(KgslPath, F_OK) == 0;
 }
 
+static bool CheckMaliPresent() {
+    constexpr auto MaliPath{"/dev/mali0"};
+
+    return access(MaliPath, F_OK) == 0;
+}
+
 extern "C" JNIEXPORT jboolean JNICALL Java_emu_skyline_utils_GpuDriverHelper_00024Companion_supportsCustomDriverLoading(JNIEnv *env, jobject instance) {
-    // If the KGSL device exists custom drivers can be loaded using adrenotools
-    return CheckKgslPresent();
+    // If the KGSL device exists custom drivers can be loaded using adrenotools, Mali devices can load them without its Adreno specific hooks
+    return CheckKgslPresent() || CheckMaliPresent();
+}
+
+extern "C" JNIEXPORT jboolean JNICALL Java_emu_skyline_utils_GpuDriverHelper_00024Companion_isMaliGpu(JNIEnv *env, jobject instance) {
+    return CheckMaliPresent() && !CheckKgslPresent();
 }
 
 extern "C" JNIEXPORT jboolean JNICALL Java_emu_skyline_utils_GpuDriverHelper_00024Companion_supportsForceMaxGpuClocks(JNIEnv *env, jobject instance) {
