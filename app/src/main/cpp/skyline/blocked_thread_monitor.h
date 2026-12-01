@@ -13,8 +13,11 @@
 #include <pthread.h>
 #include <common.h>
 #include <loader/loader.h>
+#include <kernel/svc.h>
 #include <kernel/wait_tracker.h>
 #include <kernel/types/KProcess.h>
+
+extern std::atomic<skyline::u64> PresentedFrames; //!< The amount of frames presented so far, defined next to the presentation engine and also used by the StallWatchdog
 
 namespace skyline {
     /**
@@ -38,6 +41,7 @@ namespace skyline {
         static constexpr std::chrono::seconds FirstReport{5}; //!< How long a thread has to be blocked before it is reported
         static constexpr std::chrono::seconds MaxReportInterval{120}; //!< The reports for a thread that stays blocked back off up to this interval
         static constexpr size_t MaxChainDepth{8};
+        static constexpr std::chrono::seconds FirstStallReport{10}; //!< How long no frame has to have been presented for before the threads that aren't blocked are listed
 
         /**
          * @brief What is known about a blocked thread that has been reported
@@ -58,6 +62,10 @@ namespace skyline {
         std::unordered_set<size_t> knownThreads; //!< The ids of the threads that were already logged
         std::unordered_map<size_t, Reported> reported; //!< Threads that are currently blocked and have been reported, by id
         std::unordered_map<size_t, std::string> entryNames; //!< Cache of the symbolised entry points, by thread id
+        std::unordered_map<size_t, u64> previousSvcCounts; //!< The SVC count of each thread at the previous scan, by thread id
+        u64 lastFrames{}; //!< The amount of frames that had been presented at the last scan
+        std::chrono::steady_clock::time_point lastFrameChange; //!< When the amount of presented frames last changed
+        std::chrono::seconds nextStallReport{FirstStallReport}; //!< How long no frame has to have been presented for the next report of the threads that aren't blocked
 
         /**
          * @return A description of a guest address (symbol and executable if it's inside one that was loaded)
@@ -171,6 +179,21 @@ namespace skyline {
             return "blocked";
         }
 
+        static const char *SvcName(u16 id) {
+            if (id < kernel::svc::SvcTable.size() && kernel::svc::SvcTable[id].name)
+                return kernel::svc::SvcTable[id].name;
+            return "unknown";
+        }
+
+        /**
+         * @return What a thread that isn't blocked has been doing, from how many SVCs it made during the last second
+         */
+        static std::string DescribeActivity(u64 svcCalls, u16 lastSvc) {
+            if (svcCalls == 0)
+                return "no kernel call in the last second: it is running guest code without entering the kernel (e.g. a busy loop) or is stuck inside the host";
+            return fmt::format("{} kernel calls in the last second, the last one was {} (0x{:X})", svcCalls, SvcName(lastSvc), lastSvc);
+        }
+
         /**
          * @return The thread's id, handle, scheduling parameters and entry point
          */
@@ -235,13 +258,30 @@ namespace skyline {
 
             const auto now{std::chrono::steady_clock::now()};
 
+            const u64 frames{PresentedFrames.load(std::memory_order_relaxed)};
+            if (frames != lastFrames) {
+                lastFrames = frames;
+                lastFrameChange = now;
+                nextStallReport = FirstStallReport;
+            }
+
             // Take a consistent copy of every record first so that the owner chains are computed from the same instant
             std::vector<Record> records(threads.size());
+            std::vector<u64> svcCalls(threads.size());
+            std::vector<u16> lastSvcs(threads.size());
             for (size_t id{}; id < threads.size(); id++) {
                 if (!threads[id])
                     continue;
-                std::scoped_lock lock{threads[id]->waitRecordMutex};
-                records[id] = threads[id]->waitRecord;
+                {
+                    std::scoped_lock lock{threads[id]->waitRecordMutex};
+                    records[id] = threads[id]->waitRecord;
+                }
+
+                u64 count{threads[id]->svcCount.load(std::memory_order_relaxed)};
+                u64 &previous{previousSvcCounts[id]};
+                svcCalls[id] = count - previous;
+                previous = count;
+                lastSvcs[id] = threads[id]->lastSvc.load(std::memory_order_relaxed);
             }
 
             for (size_t id{}; id < threads.size(); id++) {
@@ -280,6 +320,27 @@ namespace skyline {
 
                 Logger::Info("BlockedThreads: {}\n    blocked for {} s: {}{}", DescribeThread(id, *guestThread), waited.count(), DescribeWait(record), DescribeOwnerChain(id, records, threads));
             }
+
+            // When the game doesn't present frames, the threads that aren't blocked are the ones that can explain why: they either keep polling the kernel or spin without entering it
+            auto stalledFor{std::chrono::duration_cast<std::chrono::seconds>(now - lastFrameChange)};
+            if (stalledFor >= nextStallReport) {
+                nextStallReport = std::min(nextStallReport * 2, MaxReportInterval);
+
+                std::string message{fmt::format("BlockedThreads: no frame presented for {} s ({} frames in total), threads that are not blocked:", stalledFor.count(), frames)};
+                size_t blocked{};
+                for (size_t id{}; id < threads.size(); id++) {
+                    const auto &guestThread{threads[id]};
+                    if (!guestThread || guestThread->killed)
+                        continue;
+                    if (records[id].kind != Kind::None) {
+                        blocked++;
+                        continue;
+                    }
+                    message += fmt::format("\n    {}: {}", DescribeThread(id, *guestThread), DescribeActivity(svcCalls[id], lastSvcs[id]));
+                }
+                message += fmt::format("\n    {} other threads are blocked", blocked);
+                Logger::Info("{}", message);
+            }
         }
 
         void Run() {
@@ -300,6 +361,10 @@ namespace skyline {
                 if (!wasEnabled) {
                     wasEnabled = true;
                     knownThreads.clear(); // Enabling the option while the game runs lists every existing thread
+                    previousSvcCounts.clear();
+                    lastFrames = PresentedFrames.load(std::memory_order_relaxed);
+                    lastFrameChange = std::chrono::steady_clock::now();
+                    nextStallReport = FirstStallReport;
                     Logger::Info("BlockedThreads: reporting threads blocked for {} s or more", FirstReport.count());
                 }
 

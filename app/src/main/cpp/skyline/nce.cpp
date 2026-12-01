@@ -9,6 +9,7 @@
 #include "jvm.h"
 #include "kernel/types/KProcess.h"
 #include "kernel/svc.h"
+#include "kernel/wait_tracker.h"
 #include "nce/guest.h"
 #include "nce/instructions.h"
 #include "nce.h"
@@ -24,6 +25,13 @@ namespace skyline::nce {
         TRACE_EVENT_END("guest");
 
         const auto &state{*ctx->state};
+
+        if (kernel::WaitTracker::Enabled.load(std::memory_order_relaxed)) [[unlikely]] {
+            // Lets the blocked thread monitor tell the threads that keep calling the kernel apart from the ones that never do
+            state.thread->svcCount.fetch_add(1, std::memory_order_relaxed);
+            state.thread->lastSvc.store(svcId, std::memory_order_relaxed);
+        }
+
         auto svc{kernel::svc::SvcTable[svcId]};
         try {
             if (svc) [[likely]] {

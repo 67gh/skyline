@@ -120,6 +120,8 @@ namespace skyline {
             std::mutex waitRecordMutex; //!< Synchronizes access to `waitRecord` and `waitEpisode`, it is only ever held for a copy
             WaitRecord waitRecord; //!< What the thread is currently blocked on, only maintained while blocked-thread logging is enabled
             u64 waitEpisode{}; //!< Incremented every time the thread starts a tracked wait
+            std::atomic<u64> svcCount{}; //!< How many SVCs the thread has made, only maintained while blocked-thread logging is enabled
+            std::atomic<u16> lastSvc{}; //!< The id of the last SVC the thread made, only maintained while blocked-thread logging is enabled
 
             bool isPaused{false}; //!< If the thread is currently paused and not runnable
             bool insertThreadOnResume{false}; //!< If the thread should be inserted into the scheduler when it resumes (used for pausing threads during sleep/sync)
