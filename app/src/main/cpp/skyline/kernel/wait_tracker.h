@@ -61,6 +61,94 @@ namespace skyline::kernel {
             }
         };
 
+        enum class TrapPhase : u8 {
+            None,
+            WaitingForTrapMutex, //!< Waiting for the global mutex that protects the memory traps
+            RunningCallbacks, //!< Holding the trap mutex while running the callbacks that synchronise guest memory with the GPU
+            LockingResource, //!< Locking a GPU resource outside of the trap mutex
+        };
+
+        enum class FenceWait : u8 {
+            None,
+            Submission, //!< Waiting for a command buffer to be submitted to the GPU
+            Completion, //!< Waiting for the GPU to finish a command buffer
+        };
+
+        static u64 NowNanoseconds() {
+            return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+        }
+
+        /**
+         * @brief Marks the calling guest thread as being inside the memory trap handler (the handler runs inside a signal handler, so this only uses atomics)
+         */
+        class TrapScope {
+          private:
+            type::KThread *thread{};
+
+          public:
+            TrapScope(const DeviceState &state, const void *address) {
+                if (!Enabled.load(std::memory_order_relaxed) || !state.thread)
+                    return;
+
+                thread = state.thread.get();
+                auto &activity{thread->hostActivity};
+                activity.trapAddress.store(reinterpret_cast<u64>(address), std::memory_order_relaxed);
+                activity.trapStart.store(NowNanoseconds(), std::memory_order_relaxed);
+                activity.trapPhase.store(static_cast<u8>(TrapPhase::WaitingForTrapMutex), std::memory_order_release);
+            }
+
+            void SetPhase(TrapPhase phase) {
+                if (thread)
+                    thread->hostActivity.trapPhase.store(static_cast<u8>(phase), std::memory_order_release);
+            }
+
+            TrapScope(const TrapScope &) = delete;
+
+            TrapScope &operator=(const TrapScope &) = delete;
+
+            ~TrapScope() {
+                if (thread)
+                    thread->hostActivity.trapPhase.store(static_cast<u8>(TrapPhase::None), std::memory_order_release);
+            }
+        };
+
+        /**
+         * @brief Marks the calling guest thread as waiting for the GPU, host threads that aren't guest threads are ignored
+         * @note Scopes nest, the previous state is restored when one ends
+         */
+        class FenceScope {
+          private:
+            type::KThread *thread{};
+            u8 previousWait{};
+            u64 previousStart{};
+
+          public:
+            explicit FenceScope(FenceWait wait) {
+                if (!Enabled.load(std::memory_order_relaxed) || !DeviceState::thread)
+                    return;
+
+                thread = DeviceState::thread.get();
+                auto &activity{thread->hostActivity};
+                previousWait = activity.fenceWait.load(std::memory_order_relaxed);
+                previousStart = activity.fenceStart.load(std::memory_order_relaxed);
+                activity.fenceStart.store(NowNanoseconds(), std::memory_order_relaxed);
+                activity.fenceWait.store(static_cast<u8>(wait), std::memory_order_release);
+            }
+
+            FenceScope(const FenceScope &) = delete;
+
+            FenceScope &operator=(const FenceScope &) = delete;
+
+            ~FenceScope() {
+                if (!thread)
+                    return;
+
+                auto &activity{thread->hostActivity};
+                activity.fenceStart.store(previousStart, std::memory_order_relaxed);
+                activity.fenceWait.store(previousWait, std::memory_order_release);
+            }
+        };
+
         /**
          * @brief Attaches the name of the HLE service function being executed to the IPC wait of the calling thread
          * @param function A string with static storage duration (the `name` of a ServiceFunctionDescriptor)

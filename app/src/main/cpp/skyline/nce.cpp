@@ -669,15 +669,20 @@ namespace skyline::nce {
     bool NCE::TrapHandler(u8 *address, bool write) {
         TRACE_EVENT("host", "NCE::TrapHandler");
 
+        kernel::WaitTracker::TrapScope trapScope{state, address}; // Lets the blocked thread monitor see which thread is stuck in here and why
+
         LockCallback lockCallback{};
         while (true) {
             if (lockCallback) {
                 // We want to avoid a deadlock of holding trapMutex while locking the resource inside a callback while another thread holding the resource's mutex waits on trapMutex, we solve this by quitting the loop if a callback would be blocking and attempt to lock the resource externally
+                trapScope.SetPhase(kernel::WaitTracker::TrapPhase::LockingResource);
                 lockCallback();
                 lockCallback = {};
             }
 
+            trapScope.SetPhase(kernel::WaitTracker::TrapPhase::WaitingForTrapMutex);
             std::scoped_lock lock(trapMutex);
+            trapScope.SetPhase(kernel::WaitTracker::TrapPhase::RunningCallbacks);
 
             // Retrieve any callbacks for the page that was faulted
             auto[entries, intervals]{trapMap.GetAlignedRecursiveRange<constant::PageSize>(address)};

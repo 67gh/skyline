@@ -61,6 +61,7 @@ namespace skyline {
         // The members below are only accessed by the monitor thread
         std::unordered_set<size_t> knownThreads; //!< The ids of the threads that were already logged
         std::unordered_map<size_t, Reported> reported; //!< Threads that are currently blocked and have been reported, by id
+        std::unordered_map<size_t, Reported> reportedHost; //!< Threads that are currently stuck in the memory trap handler or waiting for the GPU and have been reported, by id
         std::unordered_map<size_t, std::string> entryNames; //!< Cache of the symbolised entry points, by thread id
         std::unordered_map<size_t, u64> previousSvcCounts; //!< The SVC count of each thread at the previous scan, by thread id
         u64 lastFrames{}; //!< The amount of frames that had been presented at the last scan
@@ -179,6 +180,71 @@ namespace skyline {
             return "blocked";
         }
 
+        /**
+         * @brief A copy of what a thread is doing inside the host
+         */
+        struct HostSnapshot {
+            u8 trapPhase{};
+            u64 trapAddress{};
+            u64 trapStart{};
+            u8 fenceWait{};
+            u64 fenceStart{};
+        };
+
+        static HostSnapshot ReadHostActivity(const kernel::type::KThread::HostActivity &activity) {
+            HostSnapshot snapshot;
+            snapshot.trapPhase = activity.trapPhase.load(std::memory_order_acquire);
+            snapshot.trapAddress = activity.trapAddress.load(std::memory_order_relaxed);
+            snapshot.trapStart = activity.trapStart.load(std::memory_order_relaxed);
+            snapshot.fenceWait = activity.fenceWait.load(std::memory_order_acquire);
+            snapshot.fenceStart = activity.fenceStart.load(std::memory_order_relaxed);
+            return snapshot;
+        }
+
+        /**
+         * @return When the thread's current stay inside the host started (0 if it isn't in the trap handler or waiting for the GPU), it identifies the stay
+         */
+        static u64 HostStart(const HostSnapshot &host) {
+            if (host.trapPhase)
+                return host.trapStart;
+            return host.fenceWait ? host.fenceStart : 0;
+        }
+
+        static u64 SecondsSince(u64 start, u64 nowNanoseconds) {
+            return start < nowNanoseconds ? (nowNanoseconds - start) / 1000000000ULL : 0;
+        }
+
+        /**
+         * @return What a thread that doesn't enter the kernel is doing inside the host, empty if it isn't in the memory trap handler or waiting for the GPU
+         */
+        std::string DescribeHostActivity(const HostSnapshot &host, u64 nowNanoseconds) const {
+            using Phase = kernel::WaitTracker::TrapPhase;
+            std::string text;
+
+            if (host.trapPhase) {
+                const char *phase;
+                switch (static_cast<Phase>(host.trapPhase)) {
+                    case Phase::WaitingForTrapMutex:
+                        phase = "waiting for the global trap mutex";
+                        break;
+                    case Phase::RunningCallbacks:
+                        phase = "running the callbacks that synchronise guest memory with the GPU while holding the global trap mutex";
+                        break;
+                    default:
+                        phase = "locking a GPU resource";
+                        break;
+                }
+                text += fmt::format("inside the memory trap handler for {} s (guest address 0x{:X}{}), {}", SecondsSince(host.trapStart, nowNanoseconds), host.trapAddress, Module(host.trapAddress), phase);
+            }
+
+            if (host.fenceWait) {
+                bool submission{static_cast<kernel::WaitTracker::FenceWait>(host.fenceWait) == kernel::WaitTracker::FenceWait::Submission};
+                text += fmt::format("{}waiting for {} for {} s", text.empty() ? "" : "; ", submission ? "a GPU command buffer to be submitted" : "the GPU to finish a command buffer (fence, no timeout)", SecondsSince(host.fenceStart, nowNanoseconds));
+            }
+
+            return text;
+        }
+
         static const char *SvcName(u16 id) {
             if (id < kernel::svc::SvcTable.size() && kernel::svc::SvcTable[id].name)
                 return kernel::svc::SvcTable[id].name;
@@ -257,6 +323,7 @@ namespace skyline {
                 return; // The thread list is being modified (thread creation or kill), try again next period
 
             const auto now{std::chrono::steady_clock::now()};
+            const u64 nowNanoseconds{kernel::WaitTracker::NowNanoseconds()};
 
             const u64 frames{PresentedFrames.load(std::memory_order_relaxed)};
             if (frames != lastFrames) {
@@ -269,6 +336,7 @@ namespace skyline {
             std::vector<Record> records(threads.size());
             std::vector<u64> svcCalls(threads.size());
             std::vector<u16> lastSvcs(threads.size());
+            std::vector<HostSnapshot> hosts(threads.size());
             for (size_t id{}; id < threads.size(); id++) {
                 if (!threads[id])
                     continue;
@@ -282,6 +350,7 @@ namespace skyline {
                 svcCalls[id] = count - previous;
                 previous = count;
                 lastSvcs[id] = threads[id]->lastSvc.load(std::memory_order_relaxed);
+                hosts[id] = ReadHostActivity(threads[id]->hostActivity);
             }
 
             for (size_t id{}; id < threads.size(); id++) {
@@ -321,7 +390,52 @@ namespace skyline {
                 Logger::Info("BlockedThreads: {}\n    blocked for {} s: {}{}", DescribeThread(id, *guestThread), waited.count(), DescribeWait(record), DescribeOwnerChain(id, records, threads));
             }
 
-            // When the game doesn't present frames, the threads that aren't blocked are the ones that can explain why: they either keep polling the kernel or spin without entering it
+            // The threads that hold the memory trap mutex while running callbacks, the ones waiting for the mutex are stuck behind them
+            std::string trapHolders;
+            for (size_t id{}; id < threads.size(); id++) {
+                using Phase = kernel::WaitTracker::TrapPhase;
+                auto phase{static_cast<Phase>(hosts[id].trapPhase)};
+                if (threads[id] && !threads[id]->killed && (phase == Phase::RunningCallbacks || phase == Phase::LockingResource))
+                    trapHolders += fmt::format("{}T{} ({} s)", trapHolders.empty() ? "" : ", ", id, SecondsSince(hosts[id].trapStart, nowNanoseconds));
+            }
+
+            // Guest threads that look like they run guest code can actually be stuck inside the host: in the memory trap handler or waiting for the GPU
+            for (size_t id{}; id < threads.size(); id++) {
+                const auto &guestThread{threads[id]};
+                if (!guestThread)
+                    continue;
+
+                u64 hostStart{guestThread->killed ? 0 : HostStart(hosts[id])};
+                auto it{reportedHost.find(id)};
+                if (it != reportedHost.end() && (hostStart == 0 || it->second.episode != hostStart)) {
+                    Logger::Info("BlockedThreads: T{} is no longer stuck in the host (it had been for at least {} s)", id, it->second.lastWaited.count());
+                    reportedHost.erase(it);
+                    it = reportedHost.end();
+                }
+
+                if (hostStart == 0)
+                    continue;
+
+                auto waited{std::chrono::seconds(SecondsSince(hostStart, nowNanoseconds))};
+                if (it == reportedHost.end()) {
+                    if (waited < FirstReport)
+                        continue;
+                    reportedHost.emplace(id, Reported{hostStart, FirstReport * 2, waited});
+                } else {
+                    it->second.lastWaited = waited;
+                    if (waited < it->second.nextReport)
+                        continue;
+                    it->second.nextReport = std::min(it->second.nextReport * 2, MaxReportInterval);
+                }
+
+                std::string holders;
+                if (hosts[id].trapPhase == static_cast<u8>(kernel::WaitTracker::TrapPhase::WaitingForTrapMutex) && !trapHolders.empty())
+                    holders = fmt::format("\n    the trap mutex is held by: {}", trapHolders);
+
+                Logger::Info("BlockedThreads: {}\n    {}{}", DescribeThread(id, *guestThread), DescribeHostActivity(hosts[id], nowNanoseconds), holders);
+            }
+
+            // When the game doesn't present frames, the threads that aren't blocked are the ones that can explain why: they either keep polling the kernel, spin without entering it or are stuck inside the host
             auto stalledFor{std::chrono::duration_cast<std::chrono::seconds>(now - lastFrameChange)};
             if (stalledFor >= nextStallReport) {
                 nextStallReport = std::min(nextStallReport * 2, MaxReportInterval);
@@ -336,9 +450,13 @@ namespace skyline {
                         blocked++;
                         continue;
                     }
-                    message += fmt::format("\n    {}: {}", DescribeThread(id, *guestThread), DescribeActivity(svcCalls[id], lastSvcs[id]));
+
+                    std::string host{DescribeHostActivity(hosts[id], nowNanoseconds)};
+                    message += fmt::format("\n    {}: {}", DescribeThread(id, *guestThread), host.empty() ? DescribeActivity(svcCalls[id], lastSvcs[id]) : fmt::format("{} ({} kernel calls in the last second)", host, svcCalls[id]));
                 }
                 message += fmt::format("\n    {} other threads are blocked", blocked);
+                if (!trapHolders.empty())
+                    message += fmt::format("\n    threads holding the memory trap mutex: {}", trapHolders);
                 Logger::Info("{}", message);
             }
         }
@@ -354,6 +472,7 @@ namespace skyline {
                     if (wasEnabled) {
                         wasEnabled = false;
                         reported.clear();
+                        reportedHost.clear();
                     }
                     continue;
                 }

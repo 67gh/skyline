@@ -123,6 +123,19 @@ namespace skyline {
             std::atomic<u64> svcCount{}; //!< How many SVCs the thread has made, only maintained while blocked-thread logging is enabled
             std::atomic<u16> lastSvc{}; //!< The id of the last SVC the thread made, only maintained while blocked-thread logging is enabled
 
+            /**
+             * @brief What a thread is doing inside the host while it looks like it runs guest code, atomics are used since the memory trap handler runs inside a signal handler
+             * @note Only maintained while blocked-thread logging is enabled (see WaitTracker)
+             */
+            struct HostActivity {
+                std::atomic<u8> trapPhase{}; //!< 0 if the thread isn't in the memory trap handler, otherwise the phase it is in (WaitTracker::TrapPhase)
+                std::atomic<u64> trapAddress{}; //!< The guest address whose access caused the trap
+                std::atomic<u64> trapStart{}; //!< When the thread entered the trap handler, in nanoseconds of the steady clock
+                std::atomic<u8> fenceWait{}; //!< 0 if the thread isn't waiting for the GPU, otherwise what it waits for (WaitTracker::FenceWait)
+                std::atomic<u64> fenceStart{}; //!< When the wait for the GPU started, in nanoseconds of the steady clock
+            };
+            HostActivity hostActivity;
+
             bool isPaused{false}; //!< If the thread is currently paused and not runnable
             bool insertThreadOnResume{false}; //!< If the thread should be inserted into the scheduler when it resumes (used for pausing threads during sleep/sync)
 

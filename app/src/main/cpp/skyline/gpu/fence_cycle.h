@@ -8,6 +8,7 @@
 #include <common.h>
 #include <common/spin_lock.h>
 #include <common/atomic_forward_list.h>
+#include <kernel/wait_tracker.h>
 
 namespace skyline::gpu {
     class CommandScheduler;
@@ -105,6 +106,8 @@ namespace skyline::gpu {
             if (signalled.test(std::memory_order_consume))
                 return;
 
+            kernel::WaitTracker::FenceScope fenceScope{kernel::WaitTracker::FenceWait::Submission}; // Lets the blocked thread monitor see guest threads that wait for the GPU
+
             std::unique_lock lock{mutex};
             if (submitted)
                 return;
@@ -137,6 +140,8 @@ namespace skyline::gpu {
                 }
                 return;
             }
+
+            kernel::WaitTracker::FenceScope fenceScope{kernel::WaitTracker::FenceWait::Completion};
 
             {
                 std::shared_lock lock{chainMutex};
